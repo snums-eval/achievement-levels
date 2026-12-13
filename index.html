@@ -31,7 +31,7 @@
     .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
     .result-head { align-items:center; margin-bottom:12px; }
     .result-head h2 { margin:0; }
-    #generation { margin:0; }
+    #generation, #arrangement { margin:0; }
     .result-actions .spacer { flex:1; }
     .empty { text-align:center; padding:48px 24px; }
     .empty h2 { margin-bottom:6px; }
@@ -222,10 +222,17 @@
               <label class="choice mode"><input type="radio" name="generation" value="integrated" id="integrated-choice">재구조화</label>
             </div>
           </fieldset>
+          <fieldset id="arrangement" class="screen-only" hidden>
+            <legend class="visually-hidden">재구조화 배열 방식</legend>
+            <div class="row segmented">
+              <label class="choice mode" title="영역마다 줄을 바꾸고 [영역 이름]을 붙여 그 영역의 지식·이해, 과정·기능, 가치·태도를 이어 씁니다."><input type="radio" name="arrangement" value="area" checked>영역 중심</label>
+              <label class="choice mode" title="여러 영역의 지식·이해를 한 문장으로 묶고, 과정·기능은 영역별로, 가치·태도는 마지막에 씁니다."><input type="radio" name="arrangement" value="category">범주 중심</label>
+            </div>
+          </fieldset>
         </div>
         <p id="integration-status" class="muted notice screen-only" role="status" hidden></p>
         <div class="table-wrap stack" id="semester-table"></div>
-        <p id="edit-note" class="muted notice screen-only" hidden>교과, 진술 방식 또는 선택 항목을 바꾸면 수정 내용이 지워집니다. 같은 영역 선택에서 단순 병합과 재구조화를 전환하면 각각의 수정 내용이 유지됩니다.</p>
+        <p id="edit-note" class="muted notice screen-only" hidden>교과, 진술 방식 또는 선택 항목을 바꾸면 수정 내용이 지워집니다. 같은 영역 선택에서 단순 병합과 재구조화(영역 중심·범주 중심)를 전환하면 각각의 수정 내용이 유지됩니다.</p>
         <div class="row section-footer result-actions screen-only">
           <button type="button" id="edit" aria-pressed="false">진술문 편집</button>
           <button type="button" id="restore" disabled>자동 생성 원본 복원</button>
@@ -257,8 +264,13 @@
               </li>
               <li><strong>영역별 성취수준 중심(‘영역별’ 화면)</strong>
                 <ul>
-                  <li>영역별 성취수준을 지식·이해, 과정·기능, 가치·태도의 세 범주로 나누어 다시 모읍니다. 지식·이해는 여러 영역을 묶어 한 문장("~을 이해한다"), 과정·기능은 영역마다 한 문장("~할 수 있다"), 가치·태도는 마지막 한 문장("~태도를 지닌다")으로 씁니다.</li>
-                  <li>범주와 영역 사이에서 중복되는 표현은 한 번만 써서 간단하고 명료하게 합니다.</li>
+                  <li>영역별 성취수준을 지식·이해("~을 이해한다"), 과정·기능("~할 수 있다"), 가치·태도("~태도를 지닌다")로 나누어 간결하게 다시 씁니다. 재구조화에서는 이 문장들을 두 가지 방식으로 배열할 수 있습니다.
+                    <ul>
+                      <li><strong>영역 중심</strong>: 영역마다 줄을 바꾸고 [영역 이름]을 붙인 뒤, 그 영역의 지식·이해 → 과정·기능 → 가치·태도를 이어 씁니다.</li>
+                      <li><strong>범주 중심</strong>: 지식·이해는 여러 영역을 묶어 한 문장, 과정·기능은 영역마다 한 문장, 가치·태도는 마지막 한 문장으로 씁니다.</li>
+                    </ul>
+                  </li>
+                  <li>중복되는 표현은 한 번만 써서 간단하고 명료하게 합니다.</li>
                 </ul>
               </li>
             </ol>
@@ -1367,7 +1379,8 @@ function integrationDiagnosticEngine_() {
       return full.length && starts.size === full.filter(step => step.kind !== 'original').length ? full : null;
     }
 
-    function generateAreaSemester({ subject, course, level, items, semantic, crossData, allowPrebuilt = true }) {
+    function generateAreaSemester({ subject, course, level, items, semantic, crossData, allowPrebuilt = true,
+      arrangement = 'category' }) {
       const sorted = [...items].sort((a,b) => a.sortOrder - b.sortOrder);
       const originals = sorted.map(item => sourceText(item.entries[level]?.statement ?? ''));
       const baseline = originals.join(' ');
@@ -1387,6 +1400,16 @@ function integrationDiagnosticEngine_() {
           errors.every(error => ['COMPACT_LOOKUP','UNIT_LOOKUP','OFFICIAL_LOOKUP'].includes(error.code));
         return { ...info, text:baseline, compact:null, trace:[], route:lookup?'lookup':'validation',
           warning:lookup?'통합 데이터를 조회하지 못해 단순 병합했습니다.':'원문 검증에 실패해 단순 병합했습니다.' };
+      }
+      if (arrangement === 'area') {
+        // Area-centred layout: every area keeps its own knowledge, process and values sentences under a label.
+        const trace = sorted.map((item,i) => {
+          const own = areaOwnStatement(item,validated[i],level,subject,course,crossData);
+          return {...own, text:'[' + item.areaName + '] ' + paragraph(own.text), area:item.areaId};
+        });
+        const fallback = trace.some(step => step.kind === 'official');
+        return { ...info, text:trace.map(step => step.text).join(' '), compact:null, trace, details:[],
+          route:fallback ? 'partial' : 'area', warning:fallback ? '검증에 성공한 영역만 통합했습니다.' : '' };
       }
       if (errors.length) {
         const trace = [];
@@ -1411,6 +1434,23 @@ function integrationDiagnosticEngine_() {
       const chosen = composeVerifiedAreas(sorted,validated,subject,course,level,crossData,allowPrebuilt);
       return { ...info, ...chosen, appliedRuleIds:chosen.trace.filter(step => step.frame).map(step => step.frame),
         warning:'' };
+    }
+
+    function areaOwnStatement(item, area, level, subject, course, crossData) {
+      if (area.error) return {text:item.entries[level]?.statement ?? '', kind:'official'};
+      const stored = crossData?.fragments.get(item.areaId+'|'+level);
+      const fragments = loadCrossFragments(stored,item.areaId,level,subject,course,area.compact,0);
+      const part = fragments && !stored.invalid_fields?.length ? parseAssembly(stored.assembly_json) : null;
+      if (part) {
+        for (const fragment of fragments) fragment.core = part.core?.[fragment.id.slice(item.areaId.length+1)];
+        for (const share of [true,false]) {
+          const trace = assembleAreaParts([{item,part,fragments}],share);
+          if (trace && checkedCrossTrace(trace,fragments,false,true)) {
+            return {text:trace.map(step => step.text).join(' '), kind:'assembled'};
+          }
+        }
+      }
+      return {text:area.compact, kind:'compact'};
     }
 
     function composeVerifiedAreas(sorted, validated, subject, course, level, crossData, allowPrebuilt) {
@@ -1705,12 +1745,15 @@ function integrationDiagnosticEngine_() {
     const course = $('course');
     const search = $('search');
     const state = { catalog:null, items:[], levels:[], selected:new Set(), request:0, editing:false,
-      original:{}, drafts:{ simple:{}, integrated:{} }, selectedItems:[], generation:'simple' };
+      original:{}, drafts:{ simple:{}, integrated:{}, integrated_area:{} }, selectedItems:[], generation:'simple',
+      arrangement:'area' };
     const integrationCache = new Map();
     const expectedRuntimeVersion = 'integration-all-subjects-v1';
     const integrationKey = () => JSON.stringify([subject.value, course.value]);
     const currentIntegration = () => integrationCache.get(integrationKey());
-    const currentDrafts = () => state.drafts[state.generation];
+    const draftKey = () => state.generation === 'integrated' && mode() === 'area' && state.arrangement === 'area' ?
+      'integrated_area' : state.generation;
+    const currentDrafts = () => state.drafts[draftKey()];
     const mode = () => document.querySelector('input[name="mode"]:checked').value;
     const node = (tag, text, className) => {
       const element = document.createElement(tag);
@@ -1816,6 +1859,8 @@ function integrationDiagnosticEngine_() {
       $('integrated-choice').disabled = areaMode ? !status || status === 'loading' : !standardPartsReady();
       $('integrated-choice').checked = state.generation === 'integrated';
       $('generation').querySelector('input[value="simple"]').checked = state.generation === 'simple';
+      $('arrangement').hidden = !(areaMode && state.generation === 'integrated');
+      for (const input of $('arrangement').querySelectorAll('input')) input.checked = input.value === state.arrangement;
 
     }
 
@@ -2434,7 +2479,8 @@ function integrationDiagnosticEngine_() {
       return full.length && starts.size === full.filter(step => step.kind !== 'original').length ? full : null;
     }
 
-    function generateAreaSemester({ subject, course, level, items, semantic, crossData, allowPrebuilt = true }) {
+    function generateAreaSemester({ subject, course, level, items, semantic, crossData, allowPrebuilt = true,
+      arrangement = 'category' }) {
       const sorted = [...items].sort((a,b) => a.sortOrder - b.sortOrder);
       const originals = sorted.map(item => sourceText(item.entries[level]?.statement ?? ''));
       const baseline = originals.join(' ');
@@ -2454,6 +2500,16 @@ function integrationDiagnosticEngine_() {
           errors.every(error => ['COMPACT_LOOKUP','UNIT_LOOKUP','OFFICIAL_LOOKUP'].includes(error.code));
         return { ...info, text:baseline, compact:null, trace:[], route:lookup?'lookup':'validation',
           warning:lookup?'통합 데이터를 조회하지 못해 단순 병합했습니다.':'원문 검증에 실패해 단순 병합했습니다.' };
+      }
+      if (arrangement === 'area') {
+        // Area-centred layout: every area keeps its own knowledge, process and values sentences under a label.
+        const trace = sorted.map((item,i) => {
+          const own = areaOwnStatement(item,validated[i],level,subject,course,crossData);
+          return {...own, text:'[' + item.areaName + '] ' + paragraph(own.text), area:item.areaId};
+        });
+        const fallback = trace.some(step => step.kind === 'official');
+        return { ...info, text:trace.map(step => step.text).join(' '), compact:null, trace, details:[],
+          route:fallback ? 'partial' : 'area', warning:fallback ? '검증에 성공한 영역만 통합했습니다.' : '' };
       }
       if (errors.length) {
         const trace = [];
@@ -2478,6 +2534,23 @@ function integrationDiagnosticEngine_() {
       const chosen = composeVerifiedAreas(sorted,validated,subject,course,level,crossData,allowPrebuilt);
       return { ...info, ...chosen, appliedRuleIds:chosen.trace.filter(step => step.frame).map(step => step.frame),
         warning:'' };
+    }
+
+    function areaOwnStatement(item, area, level, subject, course, crossData) {
+      if (area.error) return {text:item.entries[level]?.statement ?? '', kind:'official'};
+      const stored = crossData?.fragments.get(item.areaId+'|'+level);
+      const fragments = loadCrossFragments(stored,item.areaId,level,subject,course,area.compact,0);
+      const part = fragments && !stored.invalid_fields?.length ? parseAssembly(stored.assembly_json) : null;
+      if (part) {
+        for (const fragment of fragments) fragment.core = part.core?.[fragment.id.slice(item.areaId.length+1)];
+        for (const share of [true,false]) {
+          const trace = assembleAreaParts([{item,part,fragments}],share);
+          if (trace && checkedCrossTrace(trace,fragments,false,true)) {
+            return {text:trace.map(step => step.text).join(' '), kind:'assembled'};
+          }
+        }
+      }
+      return {text:area.compact, kind:'compact'};
     }
 
     function composeVerifiedAreas(sorted, validated, subject, course, level, crossData, allowPrebuilt) {
@@ -2570,7 +2643,7 @@ function integrationDiagnosticEngine_() {
     function regenerate() {
       state.selectedItems = state.items.filter(item => state.selected.has(item.id));
       const edited = Object.values(state.drafts).some(draft => Object.keys(draft).length > 0);
-      state.drafts = { simple:{}, integrated:{} };
+      state.drafts = { simple:{}, integrated:{}, integrated_area:{} };
       state.editing = false;
       report(edited ? '선택 항목이 바뀌어 학기단위 진술문을 다시 생성했습니다.' : '');
       const visible = state.selectedItems.length > 0;
@@ -2758,8 +2831,11 @@ function integrationDiagnosticEngine_() {
         }
         const {semantic,crossData} = currentIntegration() || {};
         const result = generateAreaSemester({subject:subject.value,course:course.value,level,
-          items:state.selectedItems,semantic,crossData});
-        const text = result.trace.length ? formatSemesterParagraph(result.trace.map(entry => entry.text)) : baseline;
+          items:state.selectedItems,semantic,crossData,arrangement:state.arrangement});
+        // Area-centred results put each area on its own line.
+        const text = !result.trace.length ? baseline : state.arrangement === 'area' ?
+          result.trace.map(entry => formatSemesterParagraph([entry.text])).filter(Boolean).join('\n') :
+          formatSemesterParagraph(result.trace.map(entry => entry.text));
         results.push({level,...result});
         return [level,text];
       }));
@@ -2855,7 +2931,7 @@ function integrationDiagnosticEngine_() {
         return;
       }
       const result = generateAreaSemester({ subject:subject.value, course:course.value, level,
-        items:state.selectedItems, semantic:info.semantic, crossData:info.crossData });
+        items:state.selectedItems, semantic:info.semantic, crossData:info.crossData, arrangement:state.arrangement });
       const integrated = result.trace.length ? formatSemesterParagraph(result.trace.map(entry => entry.text)) : result.baseline;
       summary.textContent = reduction(result.baseline.length, integrated.length);
       const table = makeTable(['영역', '공식 영역별 성취수준', '간소화한 진술과 통합에 쓰인 부품'], ['7em', '', '']);
@@ -2933,6 +3009,10 @@ function integrationDiagnosticEngine_() {
     }
 
     const result = level => currentDrafts()[level] ?? state.original[level];
+    // Like collapseSpaces, but keeps single line breaks (area-centred results use one line per area).
+    const collapseLines = text => text.replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n')
+      .replace(/\n{2,}/g, '\n').trimStart();
+
     function renderSemester() {
       const table = makeTable(['성취수준', '학기단위 성취수준'], ['88px', '']);
       const body = table.createTBody();
@@ -2956,10 +3036,10 @@ function integrationDiagnosticEngine_() {
           input.setAttribute('aria-label', level + ' 수준 진술문');
           const updateDraft = () => {
             const typed = input.value;
-            const paragraph = collapseSpaces(typed);
+            const paragraph = collapseLines(typed);
             if (typed !== paragraph) {
-              const start = collapseSpaces(typed.slice(0, input.selectionStart)).length;
-              const end = collapseSpaces(typed.slice(0, input.selectionEnd)).length;
+              const start = collapseLines(typed.slice(0, input.selectionStart)).length;
+              const end = collapseLines(typed.slice(0, input.selectionEnd)).length;
               input.value = paragraph;
               input.setSelectionRange(start, end);
             }
@@ -2974,7 +3054,7 @@ function integrationDiagnosticEngine_() {
           });
           input.addEventListener('compositionend', updateDraft);
           input.addEventListener('blur', () => {
-            input.value = collapseSpaces(input.value).trimEnd();
+            input.value = collapseLines(input.value).trimEnd();
           });
           cell.append(input);
         }
@@ -3043,7 +3123,8 @@ function integrationDiagnosticEngine_() {
         '2022 개정 교육과정 학기단위 성취수준 생성기';
       $('print-meta').textContent = [subjectParts.join(' '),
         mode() === 'standard' ? '성취기준별' : '영역별',
-        state.generation === 'integrated' ? '재구조화' : '단순 병합'].filter(Boolean).join(' / ');
+        state.generation === 'integrated' ? '재구조화' + (mode() === 'area' ?
+          (state.arrangement === 'area' ? '(영역 중심)' : '(범주 중심)') : '') : '단순 병합'].filter(Boolean).join(' / ');
     }
     function printSemester() {
       updatePrintMeta();
@@ -3097,6 +3178,12 @@ function integrationDiagnosticEngine_() {
       renderFinalResult();
       updatePrintMeta();
     });
+    $('arrangement').addEventListener('change', event => {
+      state.arrangement = event.target.value;
+      report('');
+      renderFinalResult();
+      updatePrintMeta();
+    });
     search.addEventListener('input', renderPicker);
     $('process-level').addEventListener('change', renderRationale);
     $('groups').addEventListener('change', event => {
@@ -3129,7 +3216,7 @@ function integrationDiagnosticEngine_() {
       if (state.editing) $('semester-table').querySelector('textarea').focus();
     });
     $('restore').addEventListener('click', () => {
-      state.drafts[state.generation] = {};
+      state.drafts[draftKey()] = {};
       renderSemester();
       report('자동 생성 원본으로 복원했습니다.');
     });
